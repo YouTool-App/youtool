@@ -69,6 +69,7 @@ def main():
             add(tar, f"{top}/app/{m.name}", m.read_bytes())
         for f in ("index.html", "youtool.png"):
             add(tar, f"{top}/app/{f}", (ROOT / f).read_bytes())
+        add(tar, f"{top}/app/version.txt", a.version.encode())   # reported by app and tray
         for s in ("install-ai.sh", "uninstall.sh"):
             add(tar, f"{top}/app/{s}", lf(LINUX / s), 0o755)
     print(f"{out}  {out.stat().st_size / 1e6:.2f} MB  ({len(mods)} modules)")

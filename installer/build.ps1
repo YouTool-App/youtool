@@ -71,6 +71,8 @@ foreach ($f in 'index.html', 'youtool.ico', 'youtool.png') {
   Copy-Item (Join-Path $root $f) $stage
 }
 Copy-Item (Join-Path $here 'install-ai.cmd') $stage
+# The version the app and tray report (the tray uses it to spot an older copy on the same port)
+[IO.File]::WriteAllText((Join-Path $stage 'version.txt'), $Version)
 
 # 5. Smoke test the staged app: imports work with only the private Python
 & "$stage\python\python.exe" -c "import yt_dlp, numpy, PIL, pystray, truststore, tagger, enrich, beats, setlists; print('staged python ok', yt_dlp.version.__version__)"

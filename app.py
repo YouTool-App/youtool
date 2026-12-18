@@ -33,6 +33,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent
+try:    # written by the installer builds; a source checkout reports "dev"
+    APP_VERSION = (ROOT / "version.txt").read_text(encoding="utf-8").strip() or "dev"
+except OSError:
+    APP_VERSION = "dev"
 # The installed copy (tray.py) keeps its data out of the program folder: YOUTOOL_DATA holds the
 # log and models, YOUTOOL_DOWNLOADS the library. Unset, everything stays next to app.py.
 DATA = Path(os.environ.get("YOUTOOL_DATA") or ROOT)
@@ -953,7 +957,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_file(self, path, download_name=None):
+    def send_file(self, path, download_name=None, no_cache=False):
         size = path.stat().st_size
         ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         if path.suffix == ".vtt":
@@ -971,6 +975,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
+        if no_cache:   # the page itself: always ask, so an update is never hidden by the browser cache
+            self.send_header("Cache-Control", "no-cache")
         if download_name:
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(download_name)}")
         self.end_headers()
@@ -991,7 +997,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path, qs = unquote(u.path), parse_qs(u.query)
         if path in ("/", "/index.html"):
-            return self.send_file(ROOT / "index.html")
+            return self.send_file(ROOT / "index.html", no_cache=True)
         if path == "/api/status":
             with jobs_lock:
                 js = sorted(jobs.values(), key=lambda j: j["created"], reverse=True)
@@ -1004,7 +1010,8 @@ class Handler(BaseHTTPRequestHandler):
                         "beats": HAS_BEATS, "fix": HAS_FIX,
                         "ai": bool(enrich and enrich.HAS_AI)}
             return self.send_json({"jobs": js, "ffmpeg": HAS_FFMPEG, "tagging": tags,
-                                   "ytdlp": yt_dlp.version.__version__})
+                                   "ytdlp": yt_dlp.version.__version__,
+                                   "app": "youtool", "version": APP_VERSION, "root": str(ROOT)})
         if path == "/api/library":
             return self.send_json(library())
         if path == "/api/setlists":

@@ -43,6 +43,10 @@ def data_dir():
 DATA = data_dir()
 SETTINGS = DATA / "settings.ini"
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+try:
+    APP_VERSION = (HERE / "version.txt").read_text(encoding="utf-8").strip() or "dev"
+except OSError:
+    APP_VERSION = "dev"
 
 
 def load_settings():
@@ -71,6 +75,105 @@ def port_open(port):
     with socket.socket() as s:
         s.settimeout(0.3)
         return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def server_info(port):
+    """What answers on this port: YouTool's /api/status as a dict, {} for an older YouTool that
+    doesn't report its version, None for something that isn't YouTool."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=3) as r:
+            st = json.load(r)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(st, dict) or "jobs" not in st:
+        return None
+    return st if st.get("app") == "youtool" else {}
+
+
+def same_install(info):
+    try:
+        return Path(info.get("root", "")).resolve() == HERE
+    except OSError:
+        return False
+
+
+def ask_yes_no(title, text):
+    """A simple Yes/No box. Returns None when no dialog can be shown."""
+    if WIN:
+        import ctypes
+        # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST
+        return ctypes.windll.user32.MessageBoxW(None, text, title, 0x4 | 0x20 | 0x10000 | 0x40000) == 6
+    for cmd in (["zenity", "--question", "--title", title, "--text", text, "--width", "420"],
+                ["kdialog", "--title", title, "--yesno", text]):
+        if shutil.which(cmd[0]):
+            try:
+                return subprocess.run(cmd).returncode == 0
+            except OSError:
+                pass
+    return None
+
+
+def port_owner_pids(port):
+    """Process ids listening on 127.0.0.1:<port> whose command line runs app.py (YouTool)."""
+    if WIN:
+        ps = (f"Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | "
+              "ForEach-Object { Get-CimInstance Win32_Process -Filter \"ProcessId=$($_.OwningProcess)\" } | "
+              "Where-Object { $_.CommandLine -match 'app\\.py' } | ForEach-Object { $_.ProcessId }")
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True,
+                                 text=True, timeout=20, creationflags=NOWIN).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+        return [int(x) for x in out.split() if x.isdigit()]
+    inodes = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            for line in Path(table).read_text().splitlines()[1:]:
+                f = line.split()
+                if f[3] == "0A" and int(f[1].rsplit(":", 1)[1], 16) == port:   # 0A = LISTEN
+                    inodes.add(f[9])
+        except (OSError, IndexError, ValueError):
+            pass
+    pids = []
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if "app.py" not in (proc / "cmdline").read_bytes().decode(errors="replace"):
+                continue
+            if any(os.readlink(fd).strip("socket:[]") in inodes for fd in (proc / "fd").iterdir()):
+                pids.append(int(proc.name))
+        except OSError:
+            pass
+    return pids
+
+
+def stop_other_youtool(port):
+    """Ask the YouTool on this port to quit; if it won't, end its process. True once the port is free."""
+    import urllib.request
+    try:
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/api/quit", data=b"{}",
+                                                      method="POST"), timeout=3).read()
+    except Exception:  # noqa: BLE001
+        pass
+    for _ in range(25):
+        if not port_open(port):
+            return True
+        time.sleep(0.2)
+    for pid in port_owner_pids(port):
+        try:
+            if WIN:
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True,
+                               creationflags=NOWIN)
+            else:
+                os.kill(pid, 15)
+        except OSError:
+            pass
+    for _ in range(25):
+        if not port_open(port):
+            return True
+        time.sleep(0.2)
+    return False
 
 
 def pythonw():
@@ -192,13 +295,39 @@ class Tray:
     def start_server(self):
         DATA.mkdir(parents=True, exist_ok=True)
         self.downloads.mkdir(parents=True, exist_ok=True)
-        if port_open(self.port):          # something (another YouTool) already serves this port
-            return
+        if port_open(self.port) and not self.take_over_port():
+            return                         # keep using whatever already serves this port
         log = open(DATA / "youtool.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
         self.proc = subprocess.Popen(
             [pythonw(), str(HERE / "app.py"), "--port", str(self.port), "--no-browser"],
             cwd=str(HERE), env=child_env(self.downloads), stdout=log, stderr=log,
             stdin=subprocess.DEVNULL, creationflags=NOWIN)
+
+    def take_over_port(self):
+        """The port is busy. If it's another YouTool (an older copy, a run from source, a different
+        install), offer to close it so this one starts; returns True once the port is free."""
+        info = server_info(self.port)
+        if info is None:
+            self.notify(f"Port {self.port} is used by another program, so YouTool can't start there. "
+                        f"Set Port= in {SETTINGS} to another number.")
+            return False
+        if info and same_install(info):
+            return False                   # this very install is already serving: just use it
+        what = (f"YouTool {info['version']} from {info.get('root', '?')}" if info.get("version")
+                else "an older copy of YouTool")
+        yes = ask_yes_no("YouTool",
+                         f"{what} is already running on port {self.port}, so you would see that "
+                         f"instead of this version ({APP_VERSION}).\n\n"
+                         "Close it and start this version?\n"
+                         "(Your music and set lists are not affected.)")
+        if yes is False:
+            return False
+        if stop_other_youtool(self.port):
+            if yes is None:
+                self.notify(f"Closed {what} so this version could start.")
+            return True
+        self.notify(f"Couldn't close {what}. Quit it yourself, then open YouTool again.")
+        return False
 
     def wait_ready(self, timeout=20):
         end = time.time() + timeout
