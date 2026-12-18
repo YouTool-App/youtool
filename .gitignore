@@ -1,0 +1,27 @@
+# ---- Your music and personal data: never upload these ----
+downloads/
+Seamless Sets/
+setlists.json
+settings.ini
+*.log
+
+# ---- Downloaded AI models (re-downloaded on first use) ----
+models/
+
+# ---- Python ----
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ---- Installer build output (publish installers as GitHub Releases instead) ----
+installer/build/
+installer/cache/
+installer/Output/
+
+# ---- Editor / OS clutter ----
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
