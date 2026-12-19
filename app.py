@@ -635,7 +635,7 @@ def library():
 
 
 def library_ids():
-    """YouTube ids already in the library, e.g. {'Opdua4VHlCs': ['mp3-192', ...]}."""
+    """YouTube ids already in the library, e.g. {'<11-character id>': ['mp3-192', ...]}."""
     have = {}
     for mf in list(DOWNLOADS.glob("*/meta.json")) + list(DOWNLOADS.glob("*/*/meta.json")):
         m = re.search(r"_([\w-]{11})(?:_mp3-(\d+)k)?$", mf.parent.name)

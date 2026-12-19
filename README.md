@@ -1,21 +1,23 @@
 # YouTool
 
-A small local web app for building a DJ music library: find music, preview it, grab it, and have it
-tagged, given artwork and organised into crates and setlists, all from your browser. It runs on
-your own computer (http://127.0.0.1:8765) with a system-tray icon, and is built around
-[yt-dlp](https://github.com/yt-dlp/yt-dlp) and [ffmpeg](https://ffmpeg.org).
+A local music library manager for DJs. It tags your tracks, adds artwork and organises them into
+crates and setlists, with a built-in player, all from your browser. It runs on your own computer
+(http://127.0.0.1:8765) with a system-tray icon, and uses [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+and [ffmpeg](https://ffmpeg.org) to import media from links you provide.
 
-**Please use it only for content you have the right to download**, such as your own uploads,
-Creative Commons or public-domain material, or anything the rights holder allows. Respect the
-terms of the sites you use it with. YouTool doesn't host or distribute any media.
+> **Use YouTool only for content you have the right to download and keep**: your own uploads,
+> Creative Commons or public-domain material, or anything the rights holder allows. You are
+> responsible for following copyright law and the terms of any site you use it with. YouTool
+> doesn't host, index or distribute any media.
 
 ## Features
 
-- Search and "find similar" with instant audio previews in the built-in player
-- One-click grab into crates (folders), with tagging, cleaned-up titles and artwork
+- Library with crates (folders), tagging, cleaned-up titles and artwork
+- BPM and key, with mix hints between neighbouring tracks in a setlist
 - Setlists, mirrored into one folder you can add to Seamless DJ
+- Built-in player, with previews of links before you import them
 - Optional AI tools: style guess, artwork upscaling, beat maps and steady-tempo fix
-- Video downloads with a ready-made `<video>` embed snippet
+- Video files with a ready-made `<video>` embed snippet
 
 ## Install
 
