@@ -350,6 +350,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
         <div class="search" style="max-width:none"><input class="txt" id="findQ" type="search" placeholder="Search YouTube: an artist, a label, a style, e.g. melodic techno extended mix"></div>
         <button class="btn pri" type="submit">Search</button>
       </form>
+      <div class="hint ytwarn" hidden style="color:var(--amber)"></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px;font-size:13px;color:var(--muted)">
         Grab into <select class="txt" id="findCrate"></select>
         as <select class="txt" id="findFmt"></select>
@@ -382,6 +383,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
           <button class="btn pri" id="go">⬇ Grab <span style="opacity:.7;font-weight:500">Ctrl+Enter</span></button>
         </div>
         <div class="hint" id="ffwarn" hidden style="color:var(--amber)">⚠ ffmpeg isn't installed, so videos are limited to low quality.</div>
+        <div class="hint ytwarn" hidden style="color:var(--amber)"></div>
       </div>
       <div id="jobsWrap" hidden>
         <div class="summary" id="summary"></div>
@@ -525,7 +527,7 @@ const fmtDur = s => { if (!s) return ''; s = Math.round(s); const h = Math.floor
   return (h ? h + ':' + String(m).padStart(2,'0') : m) + ':' + String(x).padStart(2,'0'); };
 const ytId = u => (String(u).match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/) || [])[1];
 const cleanCat = s => String(s || '').trim().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]+/gu, '').replace(/^[-_]+|[-_]+$/g, '').slice(0, 40);
-function toast(msg){ const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2600); }
+function toast(msg, ms = 2600){ const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), ms); }
 async function api(path, body){
   const r = await fetch(path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {});
   return r.json();
@@ -1081,7 +1083,11 @@ au.addEventListener('error', () => {
   if (pvRetried !== id) {   // a saved address may have expired: ask for a fresh one once
     pvRetried = id; au.src = `/api/preview?id=${enc(id)}&fresh=1`; au.play().catch(() => {}); return;
   }
-  toast('YouTube wouldn\'t give a preview for this one. Try "Open on YouTube" in ⋯'); markPlaying();
+  markPlaying();
+  api('/api/status').then(s => {
+    showYtPause(s);
+    toast(s.yt_paused ? s.yt_message : 'YouTube wouldn\'t give a preview for this one. Try "Open on YouTube" in ⋯', s.yt_paused ? 9000 : 2600);
+  }).catch(() => toast('YouTube wouldn\'t give a preview for this one.'));
 });
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => au.play()); navigator.mediaSession.setActionHandler('pause', () => au.pause());
@@ -1170,21 +1176,24 @@ async function runFind(body, label){
       <div class="tt"><b title="${esc(x.title)}">${esc(x.title)}</b><span>${esc(x.channel || '')}</span></div>
       <div style="display:flex;gap:6px;align-items:center">${isVid(x.id) ? '<button class="btn sm" data-a="prev">▶ Preview</button>' : '<button class="btn sm" disabled title="A YouTube Mix is a playlist, so it has no single preview">▶ Preview</button>'}<button class="btn sm pri" data-a="grab">⬇ Grab</button><button class="btn sm" data-a="set" title="Grab it and add it to a setlist">＋ Set</button></div></div>`; }).join('')) + '</div>').join('');
   findCount();
-  warmPreviews(r.groups.flatMap(g => (g.songs || []).slice(0, 3).map(x => x.id)));   // top of each group
+  warmPreviews(r.groups.flatMap(g => (g.songs || []).map(x => x.id)).slice(0, 1));   // just the top result
+  poll();   // shows YouTube's pause, if the search ran into it
 }
-/* Previews take YouTube ~7 s to hand out (lookup + its required wait), so start that early: for
-   the first results, and for whatever the pointer rests on. A click on a warmed one plays at once. */
+/* Previews take YouTube ~7 s to hand out (lookup + its required wait), so start that early, but
+   gently: the top result, and whatever the pointer rests on for half a second. Each one is a real
+   request to YouTube, and too many in a row make YouTube pause the connection ("not a bot"). */
 const warmed = new Set();
 const isVid = id => /^[\w-]{11}$/.test(id);   // single videos; YouTube Mixes (RD…) are playlists
 function warmPreviews(ids){
-  ids = ids.filter(id => isVid(id) && !warmed.has(id)).slice(0, 12); if (!ids.length) return;
+  ids = ids.filter(id => isVid(id) && !warmed.has(id)).slice(0, 4); if (!ids.length) return;
   ids.forEach(id => warmed.add(id));
   fetch(`/api/preview/warm?ids=${ids.map(enc).join(',')}`).catch(() => {});
 }
 let warmTimer;
+$('findRes').addEventListener('mouseout', e => { if (e.target.closest('.yrow')) clearTimeout(warmTimer); });
 $('findRes').addEventListener('mouseover', e => {
   const row = e.target.closest('.yrow'); if (!row || warmed.has(row.dataset.id)) return;
-  clearTimeout(warmTimer); warmTimer = setTimeout(() => warmPreviews([row.dataset.id]), 150);
+  clearTimeout(warmTimer); warmTimer = setTimeout(() => warmPreviews([row.dataset.id]), 500);
 });
 $('findRes').addEventListener('click', e => {
   const row = e.target.closest('.yrow'); if (!row) return;
@@ -1303,6 +1312,13 @@ $('retryBtn').onclick = async () => { const r = await api('/api/retry', {}); toa
 $('cancelBtn').onclick = async () => { if (confirm('Cancel the downloads that haven\'t started yet?')) { await api('/api/cancel', {}); poll(); } };
 const qlabel = q => String(q).startsWith('mp3') ? `MP3 ${q.slice(4)}k` : q + 'p';
 const STATE = {queued: 'Waiting', running: 'Working', done: 'Done', error: 'Failed'};
+/* YouTube's "not a bot" pause: the server stops asking YouTube for a while; say so where it matters */
+let ytPauseTimer;
+function showYtPause(s){
+  document.querySelectorAll('.ytwarn').forEach(el => { el.hidden = !s.yt_paused; el.textContent = s.yt_paused ? '⏸ ' + s.yt_message : ''; });
+  clearTimeout(ytPauseTimer);
+  if (s.yt_paused) ytPauseTimer = setTimeout(poll, 60000);   // keep the countdown (and its end) current
+}
 async function poll(){
   if (polling) return; polling = true; clearTimeout(pollTimer);
   let again = false;
@@ -1312,6 +1328,7 @@ async function poll(){
     $('dot').classList.toggle('bad', !s.ffmpeg);
     $('vertext').textContent = s.ffmpeg ? `Ready · yt-dlp ${s.ytdlp}` : 'ffmpeg missing';
     $('ffwarn').hidden = s.ffmpeg;
+    showYtPause(s);
     const n = st => s.jobs.filter(j => j.state === st).length;
     const total = s.jobs.length, active = n('running') + n('queued');
     $('dlBadge').hidden = !active; $('dlBadge').textContent = active;
@@ -1340,6 +1357,7 @@ async function poll(){
 function friendlyError(m){
   if (/private/i.test(m)) return 'This video is private, so it can\'t be downloaded.';
   if (/unavailable|removed|not available/i.test(m)) return 'This video isn\'t available (removed, blocked or region-locked).';
+  if (/paused requests|not a bot|confirm you.re not|too many requests|http error 429/i.test(m)) return m.includes('paused requests') ? m : 'YouTube has paused requests from this internet connection because it thinks they\'re automated. It usually clears within a few hours.';
   if (/sign in|age/i.test(m)) return 'YouTube wants a sign-in for this one (often age-restricted).';
   if (/unsupported url|is not a valid url/i.test(m)) return 'That link isn\'t a video YouTool understands.';
   if (/network|timed out|getaddrinfo|connection/i.test(m)) return 'Couldn\'t reach YouTube. Check the internet connection.';

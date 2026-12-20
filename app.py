@@ -556,6 +556,56 @@ def migrate_names():
             traceback.print_exc()
 
 
+# ---------------------------------------------------------------- YouTube's "not a bot" check
+# When one connection asks YouTube for a lot in a short time, YouTube answers every request with
+# "Sign in to confirm you're not a bot" for a while (hours, usually). Retrying only extends it, so
+# YouTool then stops asking: no background lookups at all, and at most one request you start
+# yourself (a preview, search or grab) every few minutes to see whether it has lifted.
+YT_PAUSE = 30 * 60        # how long to stay quiet after YouTube says "not a bot"
+YT_PROBE = 5 * 60         # while paused, at most one request you start yourself per this long
+_YT_BLOCK_RE = re.compile(r"not a bot|confirm you.re not|HTTP Error 429|Too Many Requests", re.I)
+_yt = {"until": 0.0, "probe": 0.0}
+_yt_lock = threading.Lock()
+
+
+def yt_paused():
+    """Seconds left in YouTube's pause (0 when YouTool may ask YouTube freely)."""
+    return max(0, int(_yt["until"] - time.time()))
+
+
+def yt_message():
+    mins = max(1, round(yt_paused() / 60))
+    return ("YouTube has paused requests from this internet connection because it thinks they're "
+            f"automated. It usually clears within a few hours. YouTool will check again in about {mins} min.")
+
+
+def yt_gate():
+    """Call before a request you start yourself; raises while YouTube's pause is on (except for an
+    occasional check whether it has lifted)."""
+    with _yt_lock:
+        now = time.time()
+        if _yt["until"] <= now:
+            return
+        if _yt["probe"] > now:
+            raise RuntimeError(yt_message())
+        _yt["probe"] = now + YT_PROBE        # this request is the check
+
+
+def yt_result(err=None):
+    """Report how a YouTube request went. Returns True if it was YouTube's "not a bot" answer."""
+    with _yt_lock:
+        if err is None:
+            _yt["until"] = 0.0               # it worked: the pause is over
+            return False
+        if not _YT_BLOCK_RE.search(str(err)):
+            return False
+        if _yt["until"] <= time.time():
+            print(f"YouTube says 'not a bot': pausing YouTube requests for {YT_PAUSE // 60} min")
+        _yt["until"] = time.time() + YT_PAUSE
+        _yt["probe"] = time.time() + YT_PROBE
+        return True
+
+
 def worker():
     while True:
         jid = work_q.get()
@@ -567,8 +617,10 @@ def worker():
             job["state"] = "running"
         set_job(jid, status="Fetching video info...")
         try:
+            yt_gate()
             with yt_dlp.YoutubeDL(build_opts(job)) as ydl:
                 info = ydl.extract_info(job["url"], download=True)
+            yt_result()
             entries = info.get("entries") if info.get("_type") == "playlist" else [info]
             done = [f for e in (entries or []) if e for f in [finish_entry(e, job["quality"])] if f]
             if not done:
@@ -584,9 +636,10 @@ def worker():
                 for rel in done:
                     queue_autotag(rel)
         except Exception as e:  # noqa: BLE001
-            msg = str(e).replace("\x1b[0;31mERROR:\x1b[0m ", "")
+            msg = yt_message() if yt_result(e) else str(e).replace("\x1b[0;31mERROR:\x1b[0m ", "")
             set_job(jid, state="error", status=msg[:500])
-            traceback.print_exc()
+            if not yt_paused():
+                traceback.print_exc()
         work_q.task_done()
 
 
@@ -785,11 +838,19 @@ def similar(folder=None, query=None):
     have_ids = library_ids()
     have_songs = {_song_key(m) for m in lib if m.get("kind") == "audio"}
     groups, shown = [], set()
+    try:
+        yt_gate()
+    except RuntimeError as e:
+        return [{"label": "YouTube", "error": str(e), "songs": []}]
     for label, url, limit in sources:
+        if yt_paused():                           # an earlier group just hit the pause: stop asking
+            groups.append({"label": label, "error": yt_message(), "songs": []})
+            continue
         try:
             entries = _flat(url, limit)
+            yt_result()
         except Exception as e:  # noqa: BLE001
-            groups.append({"label": label, "error": str(e)[:200], "songs": []})
+            groups.append({"label": label, "error": (yt_message() if yt_result(e) else str(e))[:300], "songs": []})
             continue
         songs = []
         for e in entries:
@@ -814,14 +875,21 @@ _preview_busy = {}      # YouTube id -> Event while a lookup for it is running
 _preview_lock = threading.Lock()
 _warm_queue = []        # YouTube ids to look up in the background; newest (hovered) first
 _warm_wake = threading.Condition(_preview_lock)
-_WARM_WORKERS = 3       # background lookups at once (each runs yt-dlp + deno)
+_WARM_WORKERS = 1       # background lookups at once (each runs yt-dlp + deno)
+_WARM_GAP = 4.0         # seconds between background lookups, so YouTool never floods YouTube
 
 
 def _resolve_preview(vid):
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
             "format": "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best"}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+    except Exception as e:  # noqa: BLE001
+        if yt_result(e):
+            raise RuntimeError(yt_message()) from None
+        raise
+    yt_result()
     url = info.get("url") or ((info.get("requested_formats") or [{}])[0]).get("url")
     if not url:
         raise RuntimeError("No audio stream found.")
@@ -858,8 +926,9 @@ def preview_url(vid, fresh=False, wait=True):
                 hit = _preview_cache.get(vid)
             if hit:
                 break
-            raise RuntimeError("YouTube wouldn't give a preview for this one.")
+            raise RuntimeError(yt_message() if yt_paused() else "YouTube wouldn't give a preview for this one.")
         try:
+            yt_gate()
             entry = _resolve_preview(vid)
             with _preview_lock:
                 if len(_preview_cache) > 300:
@@ -879,16 +948,18 @@ def warm_previews(ids):
     """Look up previews in the background (search results, hovered items) so a click plays at once.
     The newest request goes first, so the result under the pointer beats a page of search results.
     A click never waits for these: it does its own lookup (or joins the one already running)."""
+    if yt_paused():                       # YouTube asked us to slow down: no background lookups
+        return
     with _warm_wake:
         if not getattr(warm_previews, "started", False):
             warm_previews.started = True
             for _ in range(_WARM_WORKERS):
                 threading.Thread(target=_warm_worker, daemon=True).start()
-        for vid in reversed(ids[:12]):    # ids[0] ends up first in line
+        for vid in reversed(ids[:4]):     # ids[0] ends up first in line
             if vid in _warm_queue:
                 _warm_queue.remove(vid)
             _warm_queue.append(vid)
-        del _warm_queue[:-40]             # forget old requests nobody is looking at any more
+        del _warm_queue[:-8]              # forget old requests nobody is looking at any more
         _warm_wake.notify_all()
 
 
@@ -901,10 +972,15 @@ def _warm_worker():
             hit = _preview_cache.get(vid)
             if (hit and hit[0] > time.time()) or vid in _preview_busy:
                 continue
+        if yt_paused():                   # never probe in the background: only a click may
+            with _warm_wake:
+                _warm_queue.clear()
+            continue
         try:
             preview_url(vid, wait=False)
         except Exception:  # noqa: BLE001  a click will report it if it still fails
             pass
+        time.sleep(_WARM_GAP)
 
 
 def setlist_track(rel):
@@ -1011,7 +1087,9 @@ class Handler(BaseHTTPRequestHandler):
                         "ai": bool(enrich and enrich.HAS_AI)}
             return self.send_json({"jobs": js, "ffmpeg": HAS_FFMPEG, "tagging": tags,
                                    "ytdlp": yt_dlp.version.__version__,
-                                   "app": "youtool", "version": APP_VERSION, "root": str(ROOT)})
+                                   "app": "youtool", "version": APP_VERSION, "root": str(ROOT),
+                                   "yt_paused": yt_paused(),
+                                   "yt_message": yt_message() if yt_paused() else ""})
         if path == "/api/library":
             return self.send_json(library())
         if path == "/api/setlists":
@@ -1073,8 +1151,13 @@ class Handler(BaseHTTPRequestHandler):
             if not url.startswith("http"):
                 return self.send_json({"error": "Paste a playlist link."}, 400)
             try:
-                return self.send_json(list_playlist(url))
+                yt_gate()
+                out = list_playlist(url)
+                yt_result()
+                return self.send_json(out)
             except Exception as e:  # noqa: BLE001
+                if yt_result(e) or yt_paused():
+                    return self.send_json({"error": yt_message()}, 429)
                 msg = str(e).replace("\x1b[0;31mERROR:\x1b[0m ", "")
                 return self.send_json({"error": f"Couldn't read that playlist. {msg[:300]}"}, 400)
         if path == "/api/download":
