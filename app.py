@@ -564,45 +564,53 @@ def migrate_names():
 YT_PAUSE = 30 * 60        # how long to stay quiet after YouTube says "not a bot"
 YT_PROBE = 5 * 60         # while paused, at most one request you start yourself per this long
 _YT_BLOCK_RE = re.compile(r"not a bot|confirm you.re not|HTTP Error 429|Too Many Requests", re.I)
-_yt = {"until": 0.0, "probe": 0.0}
+# YouTube pauses the two kinds of request separately: often video lookups (previews, grabs) are
+# refused while searches still work, so each kind has its own pause.
+_yt = {k: {"until": 0.0, "probe": 0.0} for k in ("video", "search")}
 _yt_lock = threading.Lock()
 
 
-def yt_paused():
-    """Seconds left in YouTube's pause (0 when YouTool may ask YouTube freely)."""
-    return max(0, int(_yt["until"] - time.time()))
+def yt_paused(kind="video"):
+    """Seconds left in YouTube's pause for this kind of request (0 = ask freely)."""
+    return max(0, int(_yt[kind]["until"] - time.time()))
 
 
-def yt_message():
-    mins = max(1, round(yt_paused() / 60))
-    return ("YouTube has paused requests from this internet connection because it thinks they're "
-            f"automated. It usually clears within a few hours. YouTool will check again in about {mins} min.")
+def yt_message(kind="video"):
+    left = yt_paused(kind)
+    retry = min(left, max(0, int(_yt[kind]["probe"] - time.time())))
+    when = (f"YouTool will try again in about {max(1, round(retry / 60))} min" if retry > 30
+            else "your next one will check whether it has lifted")
+    what = "previews and grabs" if kind == "video" else "searches"
+    also = " Searching still works." if kind == "video" and not yt_paused("search") else ""
+    return (f"YouTube has paused {what} from this internet connection because it thinks they're "
+            f"automated. It usually clears within a few hours; {when}.{also}")
 
 
-def yt_gate():
+def yt_gate(kind="video"):
     """Call before a request you start yourself; raises while YouTube's pause is on (except for an
     occasional check whether it has lifted)."""
     with _yt_lock:
-        now = time.time()
-        if _yt["until"] <= now:
+        st, now = _yt[kind], time.time()
+        if st["until"] <= now:
             return
-        if _yt["probe"] > now:
-            raise RuntimeError(yt_message())
-        _yt["probe"] = now + YT_PROBE        # this request is the check
+        if st["probe"] > now:
+            raise RuntimeError(yt_message(kind))
+        st["probe"] = now + YT_PROBE        # this request is the check
 
 
-def yt_result(err=None):
+def yt_result(err=None, kind="video"):
     """Report how a YouTube request went. Returns True if it was YouTube's "not a bot" answer."""
     with _yt_lock:
+        st = _yt[kind]
         if err is None:
-            _yt["until"] = 0.0               # it worked: the pause is over
+            st["until"] = 0.0               # it worked: the pause is over
             return False
         if not _YT_BLOCK_RE.search(str(err)):
             return False
-        if _yt["until"] <= time.time():
-            print(f"YouTube says 'not a bot': pausing YouTube requests for {YT_PAUSE // 60} min")
-        _yt["until"] = time.time() + YT_PAUSE
-        _yt["probe"] = time.time() + YT_PROBE
+        if st["until"] <= time.time():
+            print(f"YouTube says 'not a bot' ({kind}): pausing those requests for {YT_PAUSE // 60} min")
+        st["until"] = time.time() + YT_PAUSE
+        st["probe"] = time.time() + YT_PROBE
         return True
 
 
@@ -839,18 +847,18 @@ def similar(folder=None, query=None):
     have_songs = {_song_key(m) for m in lib if m.get("kind") == "audio"}
     groups, shown = [], set()
     try:
-        yt_gate()
+        yt_gate("search")
     except RuntimeError as e:
         return [{"label": "YouTube", "error": str(e), "songs": []}]
     for label, url, limit in sources:
-        if yt_paused():                           # an earlier group just hit the pause: stop asking
-            groups.append({"label": label, "error": yt_message(), "songs": []})
+        if yt_paused("search"):                   # an earlier group just hit the pause: stop asking
+            groups.append({"label": label, "error": yt_message("search"), "songs": []})
             continue
         try:
             entries = _flat(url, limit)
-            yt_result()
+            yt_result(kind="search")
         except Exception as e:  # noqa: BLE001
-            groups.append({"label": label, "error": (yt_message() if yt_result(e) else str(e))[:300], "songs": []})
+            groups.append({"label": label, "error": (yt_message("search") if yt_result(e, "search") else str(e))[:300], "songs": []})
             continue
         songs = []
         for e in entries:
@@ -1089,7 +1097,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "ytdlp": yt_dlp.version.__version__,
                                    "app": "youtool", "version": APP_VERSION, "root": str(ROOT),
                                    "yt_paused": yt_paused(),
-                                   "yt_message": yt_message() if yt_paused() else ""})
+                                   "yt_message": yt_message() if yt_paused() else "",
+                                   "yt_search_paused": yt_paused("search")})
         if path == "/api/library":
             return self.send_json(library())
         if path == "/api/setlists":
@@ -1151,13 +1160,13 @@ class Handler(BaseHTTPRequestHandler):
             if not url.startswith("http"):
                 return self.send_json({"error": "Paste a playlist link."}, 400)
             try:
-                yt_gate()
+                yt_gate("search")
                 out = list_playlist(url)
-                yt_result()
+                yt_result(kind="search")
                 return self.send_json(out)
             except Exception as e:  # noqa: BLE001
-                if yt_result(e) or yt_paused():
-                    return self.send_json({"error": yt_message()}, 429)
+                if yt_result(e, "search") or yt_paused("search"):
+                    return self.send_json({"error": yt_message("search")}, 429)
                 msg = str(e).replace("\x1b[0;31mERROR:\x1b[0m ", "")
                 return self.send_json({"error": f"Couldn't read that playlist. {msg[:300]}"}, 400)
         if path == "/api/download":

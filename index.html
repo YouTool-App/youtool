@@ -1357,7 +1357,7 @@ async function poll(){
 function friendlyError(m){
   if (/private/i.test(m)) return 'This video is private, so it can\'t be downloaded.';
   if (/unavailable|removed|not available/i.test(m)) return 'This video isn\'t available (removed, blocked or region-locked).';
-  if (/paused requests|not a bot|confirm you.re not|too many requests|http error 429/i.test(m)) return m.includes('paused requests') ? m : 'YouTube has paused requests from this internet connection because it thinks they\'re automated. It usually clears within a few hours.';
+  if (/has paused|not a bot|confirm you.re not|too many requests|http error 429/i.test(m)) return m.includes('has paused') ? m : 'YouTube has paused requests from this internet connection because it thinks they\'re automated. It usually clears within a few hours.';
   if (/sign in|age/i.test(m)) return 'YouTube wants a sign-in for this one (often age-restricted).';
   if (/unsupported url|is not a valid url/i.test(m)) return 'That link isn\'t a video YouTool understands.';
   if (/network|timed out|getaddrinfo|connection/i.test(m)) return 'Couldn\'t reach YouTube. Check the internet connection.';
