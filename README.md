@@ -69,6 +69,10 @@ py -3 installer\build_linux.py --version 1.2.3
 
 Output goes to `installer/Output/`. Publish it as a GitHub Release rather than committing it.
 
+Releases are built on GitHub instead: pushing a tag such as `v1.2.5` runs
+[the build workflow](.github/workflows/release.yml), which builds both packages, signs the
+Windows installer and attaches them to a draft Release.
+
 ## Where things are kept
 
 | | Windows | Linux |
@@ -84,3 +88,6 @@ Uninstalling never deletes your music or setlists.
 YouTool's own code is under the [MIT licence](LICENSE). The Windows installer bundles third-party
 programs under their own licences (ffmpeg is GPL): see
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+Windows installers are built by GitHub Actions, for signing through SignPath: see
+[CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).

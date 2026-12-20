@@ -1,0 +1,110 @@
+# Builds the YouTool installers on GitHub, signs the Windows installer through SignPath, and
+# attaches both to a draft Release.
+#
+#   Release:   push a tag such as v1.2.5   ->  draft Release "YouTool 1.2.5" with both files
+#   Test run:  Actions tab -> "Build installers" -> Run workflow (files appear as build artifacts)
+#
+# Signing runs once the repository has the secret SIGNPATH_API_TOKEN and the variable
+# SIGNPATH_ORGANIZATION_ID (Settings -> Secrets and variables -> Actions). Without them the
+# installer is built unsigned. See CODE_SIGNING_POLICY.md.
+name: Build installers
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number for a test build, e.g. 1.2.5'
+        required: true
+        default: '0.0.0-test'
+
+permissions:
+  contents: write      # create the draft Release
+  actions: read        # SignPath reads the unsigned build artifact
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          $v = if ('${{ github.event_name }}' -eq 'push') { '${{ github.ref_name }}'.TrimStart('v') } else { '${{ inputs.version }}' }
+          if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$') { throw "Bad version '$v'" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: ./installer/build.ps1 -Version ${{ steps.v.outputs.version }}
+
+      - name: Build Linux package
+        shell: pwsh
+        run: python installer/build_linux.py --version ${{ steps.v.outputs.version }}
+
+      - name: Upload unsigned Windows installer
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: installer/Output/YouTool-Setup-${{ steps.v.outputs.version }}.exe
+          if-no-files-found: error
+
+      - name: Sign with SignPath
+        if: env.HAS_SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: youtool
+          signing-policy-slug: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Use the signed installer
+        if: env.HAS_SIGNPATH == 'true'
+        shell: pwsh
+        run: |
+          $f = 'YouTool-Setup-${{ steps.v.outputs.version }}.exe'
+          Copy-Item "signed\$f" "installer\Output\$f" -Force
+          $sig = Get-AuthenticodeSignature "installer\Output\$f"
+          "Signature: $($sig.Status) by $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw 'The installer is not validly signed' }
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtool-${{ steps.v.outputs.version }}
+          path: |
+            installer/Output/YouTool-Setup-${{ steps.v.outputs.version }}.exe
+            installer/Output/youtool-linux-${{ steps.v.outputs.version }}.tar.gz
+          if-no-files-found: error
+
+      - name: Draft Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = '${{ steps.v.outputs.version }}'; $tag = '${{ github.ref_name }}'
+          $files = "installer/Output/YouTool-Setup-$v.exe", "installer/Output/youtool-linux-$v.tar.gz"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { gh release upload $tag @files --clobber }
+          else { gh release create $tag @files --draft --title "YouTool $v" --notes "Draft: add release notes, then publish." }
+          if ($LASTEXITCODE) { throw 'gh release failed' }

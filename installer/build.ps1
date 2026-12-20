@@ -52,7 +52,12 @@ Set-Content "$stage\python\Lib\site-packages\sitecustomize.py" -Encoding ascii -
 # 2. Packages, installed by the host pip into the private Python's site-packages
 $mm = ($PyVersion -split '\.')[0..1] -join '.'
 $site = "$stage\python\Lib\site-packages"
-& py "-$mm" -m pip install --disable-pip-version-check --no-warn-script-location --only-binary=:all: `
+# The host Python that runs pip: the py launcher if present (a desktop), else 'python' when it is
+# the same minor version (GitHub's build machines, set up by actions/setup-python).
+if (Get-Command py -ErrorAction SilentlyContinue) { $hostExe = 'py'; $hostArgs = @("-$mm") } else { $hostExe = 'python'; $hostArgs = @() }
+$hostVer = & $hostExe @hostArgs -c "import sys; print('%d.%d' % sys.version_info[:2])"
+if ($hostVer -ne $mm) { throw "Need Python $mm to run pip (found $hostVer)" }
+& $hostExe @hostArgs -m pip install --disable-pip-version-check --no-warn-script-location --only-binary=:all: `
   --target $site pip 'yt-dlp[default]' numpy pillow truststore pystray
 if ($LASTEXITCODE) { throw 'pip install failed' }
 Remove-Item -Recurse -Force "$site\bin" -ErrorAction SilentlyContinue   # --target script shims point at the host Python
